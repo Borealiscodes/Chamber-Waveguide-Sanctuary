@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Q16, SAMPLE_RATE, StereoChamberHallBus } from "../src/q16-dsp.js";
+import { Q16, DEFAULT_SAMPLE_RATE, StereoChamberHallBus } from "../src/q16-dsp.js";
 import { PolyFeltPianoPool, BowedStringVoice } from "../src/chamber-trio.js";
-import { synthesizeLyricAriaBuffer, DERIVED_LYRIC_SCORE } from "../src/psola-vocal.js";
+import { synthesizeVocaliseBuffer, VOCALISE_PHRASES } from "../src/psola-vocal.js";
 import { buildProgressiveChamberEvents, TOTAL_DURATION_SEC } from "../src/chamber-score.js";
 
-function encodeStereoWav16(leftQ16, rightQ16, sampleRate = SAMPLE_RATE) {
+function encodeStereoWav16(leftQ16, rightQ16, sampleRate = DEFAULT_SAMPLE_RATE) {
   const numFrames = leftQ16.length;
   const dataBytes = numFrames * 4;
   const buf = Buffer.alloc(44 + dataBytes);
@@ -16,7 +16,7 @@ function encodeStereoWav16(leftQ16, rightQ16, sampleRate = SAMPLE_RATE) {
   buf.write("fmt ", 12);
   buf.writeUInt32LE(16, 16);
   buf.writeUInt16LE(1, 20);
-  buf.writeUInt16LE(2, 22); // 2-channel Stereo
+  buf.writeUInt16LE(2, 22);
   buf.writeUInt32LE(sampleRate, 24);
   buf.writeUInt32LE(sampleRate * 4, 28);
   buf.writeUInt16LE(4, 32);
@@ -33,21 +33,21 @@ function encodeStereoWav16(leftQ16, rightQ16, sampleRate = SAMPLE_RATE) {
   return buf;
 }
 
-export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC) {
-  const totalFrames = (durationSec * SAMPLE_RATE) | 0;
+export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC, sampleRate = DEFAULT_SAMPLE_RATE) {
+  const totalFrames = (durationSec * sampleRate) | 0;
   const outL = new Int32Array(totalFrames);
   const outR = new Int32Array(totalFrames);
 
-  const piano = new PolyFeltPianoPool(6, SAMPLE_RATE);
-  const cello = new BowedStringVoice(true, SAMPLE_RATE);
-  const viola = new BowedStringVoice(false, SAMPLE_RATE);
-  const hall = new StereoChamberHallBus(SAMPLE_RATE);
+  const piano = new PolyFeltPianoPool(6, sampleRate);
+  const cello = new BowedStringVoice(true, sampleRate);
+  const viola = new BowedStringVoice(false, sampleRate);
+  const hall = new StereoChamberHallBus(sampleRate);
   const events = buildProgressiveChamberEvents();
-  const vocal = synthesizeLyricAriaBuffer(DERIVED_LYRIC_SCORE, durationSec, SAMPLE_RATE);
+  const vocal = synthesizeVocaliseBuffer(VOCALISE_PHRASES, durationSec, sampleRate);
 
   let evIdx = 0;
   for (let n = 0; n < totalFrames; n++) {
-    const t = n / SAMPLE_RATE;
+    const t = n / sampleRate;
     while (evIdx < events.length && t >= events.at(evIdx).sec) {
       const e = events.at(evIdx++);
       if (e.voice === "piano") piano.pluck(e.hz, e.vel);
@@ -63,9 +63,8 @@ export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC) {
     const vSig = viola.tick();
     const vocSig = n < vocal.length ? vocal.at(n) : 0;
 
-    // Constant-power stereo stage panning (Piano L, Viola L-Center, Cello R-Center, Vocal Center)
-    const dryL = (Q16.mul(pSig, Q16.fromFloat(0.62)) + Q16.mul(vSig, Q16.fromFloat(0.58)) + Q16.mul(cSig, Q16.fromFloat(0.38)) + Q16.mul(vocSig, Q16.fromFloat(0.55))) | 0;
-    const dryR = (Q16.mul(pSig, Q16.fromFloat(0.42)) + Q16.mul(vSig, Q16.fromFloat(0.42)) + Q16.mul(cSig, Q16.fromFloat(0.64)) + Q16.mul(vocSig, Q16.fromFloat(0.55))) | 0;
+    const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.52)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(vocSig, Q16.fromFloat(0.50))) | 0;
+    const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.58)) + Q16.mul(vocSig, Q16.fromFloat(0.50))) | 0;
 
     const stereo = hall.processStereo(dryL, dryR);
     outL.set(Int32Array.of(stereo.at(0)), n);
@@ -76,8 +75,8 @@ export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC) {
 
 if (import.meta.url === `file://${process.argv.at(1)}`) {
   fs.mkdirSync("artifacts", { recursive: true });
-  const { outL, outR } = renderFullArrangement(TOTAL_DURATION_SEC);
-  const wav = encodeStereoWav16(outL, outR, SAMPLE_RATE);
-  fs.writeFileSync(path.join("artifacts", "chamber-progressive-v04.wav"), wav);
-  console.log(`Rendered artifacts/chamber-progressive-v04.wav (${wav.length} bytes)`);
+  const { outL, outR } = renderFullArrangement(TOTAL_DURATION_SEC, DEFAULT_SAMPLE_RATE);
+  const wav = encodeStereoWav16(outL, outR, DEFAULT_SAMPLE_RATE);
+  fs.writeFileSync(path.join("artifacts", "chamber-progressive-v05.wav"), wav);
+  console.log(`Rendered artifacts/chamber-progressive-v05.wav (${wav.length} bytes)`);
 }

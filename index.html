@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chamber-Waveguide-Sanctuary v0.4 — Progressive Contrapuntal Chamber</title>
+  <title>Chamber-Waveguide-Sanctuary v0.5 — Calibrated Contrapuntal Chamber</title>
   <style>
     :root { --bg: #0b0e14; --card: #131822; --border: #2a3548; --text: #eef2f8; --muted: #9aa7bd; --gold: #eab354; --teal: #5ec2b7; }
     * { box-sizing: border-box; }
@@ -22,8 +22,8 @@
 <body>
   <main>
     <header>
-      <h1>🎻🎹 Chamber-Waveguide-Sanctuary (v0.4)</h1>
-      <div class="sub">Limit-Cycle-Free Chamberlin SVF • 6-Voice Felt Piano • Staged 4-Act Counterpoint • Derived-Lyric Aria</div>
+      <h1>🎻🎹 Chamber-Waveguide-Sanctuary (v0.5)</h1>
+      <div class="sub">Native Hardware Sample Rate • Calibrated Hall (120Hz Mud Cut + Limiter) • Wordless Vocalise / Piper VITS</div>
     </header>
 
     <div id="narrator" class="panel" aria-live="polite">
@@ -31,7 +31,7 @@
     </div>
 
     <div class="panel">
-      <div class="sub">Current Act &amp; Derived Winter-Shore Lyric:</div>
+      <div class="sub">Current Act &amp; Poetic Movement:</div>
       <div id="act-label" style="margin-top:0.25rem; font-weight:600;">Ready — 24-Bar Progressive Arrangement (48s)</div>
       <div id="lyric-line" class="lyric" style="margin-top:0.35rem;">"Quietly the winter frost covers every stone..."</div>
     </div>
@@ -46,44 +46,43 @@
   </main>
 
   <script type="module">
-    import { SAMPLE_RATE, Q16, StereoChamberHallBus } from "./src/q16-dsp.js";
+    import { Q16, StereoChamberHallBus } from "./src/q16-dsp.js";
     import { PolyFeltPianoPool, BowedStringVoice } from "./src/chamber-trio.js";
-    import { synthesizeLyricAriaBuffer, lockExternalWavToScore, DERIVED_LYRIC_SCORE } from "./src/psola-vocal.js";
+    import { synthesizeVocaliseBuffer, lockExternalWavToScore, VOCALISE_PHRASES } from "./src/psola-vocal.js";
     import { buildProgressiveChamberEvents, TOTAL_DURATION_SEC } from "./src/chamber-score.js";
 
     const narrator = document.getElementById("narrator");
     const actLabel = document.getElementById("act-label");
     const lyricLine = document.getElementById("lyric-line");
-    let lastAct = "";
-    function announceAct(act, msg) {
-      if (act !== lastAct) {
-        lastAct = act;
-        actLabel.textContent = act;
-        narrator.textContent = msg;
-      }
-    }
 
-    let ctx = null, playing = false, frameCursor = 0, evIdx = 0;
-    const totalFrames = (TOTAL_DURATION_SEC * SAMPLE_RATE) | 0;
-    const piano = new PolyFeltPianoPool(6, SAMPLE_RATE);
-    const cello = new BowedStringVoice(true, SAMPLE_RATE);
-    const viola = new BowedStringVoice(false, SAMPLE_RATE);
-    const hall = new StereoChamberHallBus(SAMPLE_RATE);
+    let ctx = null, sr = 48000, playing = false, frameCursor = 0, evIdx = 0, totalFrames = 0;
+    let piano = null, cello = null, viola = null, hall = null, vocalBuf = null;
+    let ceilingOn = false;
     const events = buildProgressiveChamberEvents();
-    let vocalBuf = synthesizeLyricAriaBuffer(DERIVED_LYRIC_SCORE, TOTAL_DURATION_SEC, SAMPLE_RATE);
 
     function resetPerformance() {
       frameCursor = 0;
       evIdx = 0;
-      cello.release();
-      viola.release();
-      lastAct = "";
+      if (cello) cello.release();
+      if (viola) viola.release();
     }
 
     function initAudio() {
       if (ctx) return;
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      ctx = new AudioCtx({ sampleRate: SAMPLE_RATE });
+      // Match native Android/desktop hardware sample rate (48kHz / 44.1kHz)
+      ctx = new AudioCtx();
+      sr = ctx.sampleRate || 48000;
+      totalFrames = (TOTAL_DURATION_SEC * sr) | 0;
+
+      piano = new PolyFeltPianoPool(6, sr);
+      cello = new BowedStringVoice(true, sr);
+      viola = new BowedStringVoice(false, sr);
+      hall = new StereoChamberHallBus(sr);
+      hall.sanctuaryCeilingEnabled = ceilingOn;
+      vocalBuf = synthesizeVocaliseBuffer(VOCALISE_PHRASES, TOTAL_DURATION_SEC, sr);
+
+      // Pure audio-only callback (zero DOM mutations inside audio thread)
       const node = ctx.createScriptProcessor(2048, 0, 2);
       node.onaudioprocess = (e) => {
         const outL = e.outputBuffer.getChannelData(0);
@@ -94,7 +93,7 @@
             outR.set(Float32Array.of(0), i);
             continue;
           }
-          const t = frameCursor / SAMPLE_RATE;
+          const t = frameCursor / sr;
           while (evIdx < events.length && t >= events.at(evIdx).sec) {
             const ev = events.at(evIdx++);
             if (ev.voice === "piano") piano.pluck(ev.hz, ev.vel);
@@ -105,21 +104,11 @@
             if (ev.voice === "viola" && ev.mode === "release") viola.release();
           }
 
-          if (t < 8.0) announceAct("Act I (0–8s): Felt Piano Prelude", "Act 1: Syncopated felt piano ostinato.");
-          else if (t < 16.0) announceAct("Act II (8–16s): Cello Ground Entry", "Act 2: Cello enters pizzicato, deepening into bowed arco sustain.");
-          else if (t < 24.0) announceAct("Act III (16–24s): Imitative Viola Canon", "Act 3: Viola enters with an interwoven counter-melody.");
-          else announceAct("Act IV (24–48s): Full Trio & Derived-Lyric Aria", "Act 4: Full chamber trio with derived winter-shore vocal aria.");
-
-          if (t >= 24.0 && t < 30.0) lyricLine.textContent = '"Quietly the winter frost covers every stone,"';
-          else if (t >= 30.0 && t < 36.0) lyricLine.textContent = '"Underneath the frozen grass, seeds are waking slow;"';
-          else if (t >= 36.0 && t < 42.0) lyricLine.textContent = '"Carry now a gentle flame down beside the shore,"';
-          else if (t >= 42.0) lyricLine.textContent = '"Till the harbor lantern rings, brighter than before."';
-
           const pSig = piano.tick(), cSig = cello.tick(), vSig = viola.tick();
           const vocSig = frameCursor < vocalBuf.length ? vocalBuf.at(frameCursor) : 0;
 
-          const dryL = (Q16.mul(pSig, Q16.fromFloat(0.62)) + Q16.mul(vSig, Q16.fromFloat(0.58)) + Q16.mul(cSig, Q16.fromFloat(0.38)) + Q16.mul(vocSig, Q16.fromFloat(0.55))) | 0;
-          const dryR = (Q16.mul(pSig, Q16.fromFloat(0.42)) + Q16.mul(vSig, Q16.fromFloat(0.42)) + Q16.mul(cSig, Q16.fromFloat(0.64)) + Q16.mul(vocSig, Q16.fromFloat(0.55))) | 0;
+          const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.52)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(vocSig, Q16.fromFloat(0.50))) | 0;
+          const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.58)) + Q16.mul(vocSig, Q16.fromFloat(0.50))) | 0;
 
           const lr = hall.processStereo(dryL, dryR);
           outL.set(Float32Array.of(Q16.toFloat(lr.at(0))), i);
@@ -129,6 +118,29 @@
       };
       node.connect(ctx.destination);
     }
+
+    // Decoupled UI loop via requestAnimationFrame
+    let lastAct = "";
+    function uiLoop() {
+      if (ctx && playing) {
+        const t = frameCursor / sr;
+        let act = "", msg = "";
+        if (t < 8.0) { act = "Act I (0–8s): Felt Piano Prelude"; msg = "Act 1: Syncopated felt piano with sympathetic soundboard resonance."; }
+        else if (t < 16.0) { act = "Act II (8–16s): Cello Ground Entry"; msg = "Act 2: Cello enters pizzicato, deepening into bowed arco sustain."; }
+        else if (t < 24.0) { act = "Act III (16–24s): Imitative Viola Canon"; msg = "Act 3: Viola enters with an interwoven counter-melody."; }
+        else { act = "Act IV (24–48s): Full Trio & Wordless Vocalise"; msg = "Act 4: Full chamber trio with warm wordless chamber vocalise hum."; }
+
+        if (act !== lastAct) {
+          lastAct = act;
+          actLabel.textContent = act;
+          narrator.textContent = msg;
+        }
+        const activePhr = VOCALISE_PHRASES.find((p) => t >= p.startSec && t < p.endSec);
+        if (activePhr) lyricLine.textContent = `"${activePhr.caption}"`;
+      }
+      requestAnimationFrame(uiLoop);
+    }
+    requestAnimationFrame(uiLoop);
 
     const btnPlay = document.getElementById("btn-play");
     btnPlay.addEventListener("click", async () => {
@@ -142,14 +154,16 @@
 
     document.getElementById("btn-restart").addEventListener("click", () => {
       resetPerformance();
+      lastAct = "";
       if (!playing) btnPlay.click();
     });
 
     const btnF = document.getElementById("btn-f");
     btnF.addEventListener("click", () => {
-      hall.sanctuaryCeilingEnabled = !hall.sanctuaryCeilingEnabled;
-      btnF.setAttribute("aria-pressed", String(hall.sanctuaryCeilingEnabled));
-      btnF.textContent = `[F] ≤ 780 Hz Sensory Ceiling: ${hall.sanctuaryCeilingEnabled ? "ON" : "OFF"}`;
+      ceilingOn = !ceilingOn;
+      if (hall) hall.sanctuaryCeilingEnabled = ceilingOn;
+      btnF.setAttribute("aria-pressed", String(ceilingOn));
+      btnF.textContent = `[F] ≤ 780 Hz Sensory Ceiling: ${ceilingOn ? "ON" : "OFF"}`;
     });
 
     document.getElementById("wav-input").addEventListener("change", async (e) => {
@@ -161,8 +175,8 @@
       const ch0 = decoded.getChannelData(0);
       const q16In = new Int32Array(ch0.length);
       for (let i = 0; i < ch0.length; i++) q16In.set(Int32Array.of(Q16.fromFloat(ch0.at(i))), i);
-      vocalBuf = lockExternalWavToScore(q16In, 155, DERIVED_LYRIC_SCORE, TOTAL_DURATION_SEC, SAMPLE_RATE);
-      narrator.textContent = `Loaded external WAV (${file.name}) into TD-PSOLA pitch contour.`;
+      vocalBuf = lockExternalWavToScore(q16In, 155, VOCALISE_PHRASES, TOTAL_DURATION_SEC, sr);
+      narrator.textContent = `Loaded real Piper VITS WAV (${file.name}) into TD-PSOLA pitch contour.`;
     });
 
     document.getElementById("btn-fs").addEventListener("click", () => {
