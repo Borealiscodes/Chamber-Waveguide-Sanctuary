@@ -3,11 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chamber-Waveguide-Sanctuary v0.6 — Largo Allpass Chamber</title>
+  <title>Chamber-Waveguide-Sanctuary v0.6.1 — Largo Allpass Chamber</title>
   <style>
     :root { --bg: #0b0e14; --card: #131822; --border: #2a3548; --text: #eef2f8; --muted: #9aa7bd; --gold: #eab354; --teal: #5ec2b7; }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; display: flex; justify-content: center; align-items: center; padding: 1.5rem; }
+    html, body { margin: 0; width: 100%; min-height: 100dvh; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
+    body { display: flex; justify-content: center; align-items: center; padding: 1.25rem; }
+    body.is-fullscreen { position: fixed; inset: 0; width: 100vw; height: 100dvh; overflow-y: auto; z-index: 9999; }
     main { width: 100%; max-width: 840px; display: flex; flex-direction: column; gap: 1rem; }
     h1 { font-size: 1.35rem; margin: 0; }
     .sub { color: var(--muted); font-size: 0.92rem; }
@@ -22,12 +24,12 @@
 <body>
   <main>
     <header>
-      <h1>🎻🎹 Chamber-Waveguide-Sanctuary (v0.6)</h1>
-      <div class="sub">60 BPM Largo Sanctuary • Series Allpass Hall • Auto-Piper VITS Discovery &amp; Stepped Alto-Flute Voice</div>
+      <h1>🎻🎹 Chamber-Waveguide-Sanctuary (v0.6.1)</h1>
+      <div class="sub">60 BPM Largo Sanctuary • Series Allpass Hall • Graceful Offline Flute / Auto-Piper VITS</div>
     </header>
 
     <div id="narrator" class="panel" aria-live="polite">
-      Chamber silent. Tap <strong>Begin 60 BPM Largo Performance</strong> (or press <strong>Space</strong>).
+      Chamber ready (offline alto-flute fallback active). Tap <strong>Begin 60 BPM Largo Performance</strong>.
     </div>
 
     <div class="panel">
@@ -40,8 +42,8 @@
       <button id="btn-play" type="button" aria-pressed="false">▶ Begin 60 BPM Largo Performance</button>
       <button id="btn-restart" type="button">[R] Restart from Act I (Felt Piano)</button>
       <button id="btn-f" type="button" aria-pressed="false">[F] ≤ 780 Hz Sensory Ceiling: OFF</button>
-      <label class="file-btn">📂 Load Piper VITS .wav<input id="wav-input" type="file" accept=".wav,audio/wav" hidden /></label>
-      <button id="btn-fs" type="button">[Enter] Toggle Full Screen</button>
+      <label class="file-btn">📂 Optional: Load Piper .wav<input id="wav-input" type="file" accept=".wav,audio/wav" hidden /></label>
+      <button id="btn-fs" type="button" aria-pressed="false">[Enter] Toggle Full Screen</button>
     </div>
   </main>
 
@@ -73,10 +75,19 @@
       const q16In = new Int32Array(ch0.length);
       for (let i = 0; i < ch0.length; i++) q16In.set(Int32Array.of(Q16.fromFloat(ch0.at(i))), i);
       soloBuf = lockExternalWavToScore(q16In, 215, CHAMBER_ARIA_NOTES, TOTAL_DURATION_SEC, sr);
-      narrator.textContent = `Piper VITS vocal loaded (${labelName}) and pitch-locked to Act IV.`;
+      piperAutoLoaded = true;
+      narrator.textContent = `Piper VITS vocal loaded (${labelName}) for Act IV.`;
     }
 
-    async function initAudio() {
+    function probeLocalPiperInBackground() {
+      fetch("./piper-female.wav")
+        .then((r) => (r.ok ? r : fetch("./piper-voice.wav")))
+        .then((r) => (r && r.ok ? r.arrayBuffer() : null))
+        .then((arr) => { if (arr) loadWavArrayBuffer(arr, "colocated Piper WAV"); })
+        .catch(() => {});
+    }
+
+    function initAudioSync() {
       if (ctx) return;
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       ctx = new AudioCtx();
@@ -88,19 +99,11 @@
       viola = new BowedStringVoice(false, sr);
       hall = new StereoChamberHallBus(sr);
       hall.sanctuaryCeilingEnabled = ceilingOn;
+      // Graceful immediate offline fallback (stepped breath-flute overtones)
       soloBuf = synthesizeSteppedFluteAria(CHAMBER_ARIA_NOTES, TOTAL_DURATION_SEC, sr);
 
-      // Automatically check for colocated ./piper-voice.wav in the served directory
-      try {
-        const res = await fetch("./piper-female.wav").then(r => r.ok ? r : fetch("./piper-voice.wav"));
-        if (res.ok) {
-          const arr = await res.arrayBuffer();
-          await loadWavArrayBuffer(arr, "auto-detected ./piper-voice.wav");
-          piperAutoLoaded = true;
-        }
-      } catch (_) {}
-
-      const node = ctx.createScriptProcessor(2048, 0, 2);
+      // Use 1 input channel so Android Chromium always fires onaudioprocess
+      const node = ctx.createScriptProcessor(2048, 1, 2);
       node.onaudioprocess = (e) => {
         const outL = e.outputBuffer.getChannelData(0);
         const outR = e.outputBuffer.getChannelData(1);
@@ -124,8 +127,8 @@
           const pSig = piano.tick(), cSig = cello.tick(), vSig = viola.tick();
           const sSig = frameCursor < soloBuf.length ? soloBuf.at(frameCursor) : 0;
 
-          const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.50)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(sSig, Q16.fromFloat(0.48))) | 0;
-          const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.56)) + Q16.mul(sSig, Q16.fromFloat(0.48))) | 0;
+          const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.50)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(sSig, Q16.fromFloat(0.52))) | 0;
+          const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.56)) + Q16.mul(sSig, Q16.fromFloat(0.52))) | 0;
 
           const lr = hall.processStereo(dryL, dryR);
           outL.set(Float32Array.of(Q16.toFloat(lr.at(0))), i);
@@ -134,6 +137,7 @@
         }
       };
       node.connect(ctx.destination);
+      probeLocalPiperInBackground();
     }
 
     let lastAct = "";
@@ -145,8 +149,8 @@
         else if (t < 32.0) { act = "Act II (16–32s): Cello Ground Entry"; msg = "Act 2: Cello enters pizzicato, deepening into warm bowed arco sustain."; }
         else if (t < 48.0) { act = "Act III (32–48s): Imitative Viola Canon"; msg = "Act 3: Viola weaves a calm counter-melody above the cello."; }
         else {
-          act = piperAutoLoaded ? "Act IV (48–96s): Full Trio & Piper VITS Aria" : "Act IV (48–96s): Full Trio & Alto-Flute Aria";
-          msg = piperAutoLoaded ? "Act 4: Full chamber trio with auto-loaded Piper VITS vocal." : "Act 4: Full chamber trio with stepped breath-flute overtone aria.";
+          act = piperAutoLoaded ? "Act IV (48–96s): Full Trio & Piper VITS Aria" : "Act IV (48–96s): Full Trio & Alto-Flute Fallback";
+          msg = piperAutoLoaded ? "Act 4: Full chamber trio with Piper VITS vocal." : "Act 4: Full chamber trio with built-in stepped breath-flute overtone aria.";
         }
 
         if (act !== lastAct) {
@@ -162,13 +166,15 @@
     requestAnimationFrame(uiLoop);
 
     const btnPlay = document.getElementById("btn-play");
-    btnPlay.addEventListener("click", async () => {
-      await initAudio();
-      if (ctx.state === "suspended") await ctx.resume();
+    btnPlay.addEventListener("click", () => {
+      initAudioSync();
+      // Resume synchronously inside click handler so mobile browsers never block audio
+      if (ctx.state === "suspended") ctx.resume();
       if (frameCursor >= totalFrames) resetPerformance();
       playing = !playing;
       btnPlay.setAttribute("aria-pressed", String(playing));
       btnPlay.textContent = playing ? "⏸ Pause Largo Performance" : "▶ Resume Largo Performance";
+      if (playing && frameCursor === 0) narrator.textContent = "Act 1: Unhurried 60 BPM felt piano arpeggios playing.";
     });
 
     document.getElementById("btn-restart").addEventListener("click", () => {
@@ -182,28 +188,45 @@
       ceilingOn = !ceilingOn;
       if (hall) hall.sanctuaryCeilingEnabled = ceilingOn;
       btnF.setAttribute("aria-pressed", String(ceilingOn));
-      btnF.textContent = `[F] ≤ 780 Hz Sensory Ceiling: ${ceilingOn ? "ON" : "OFF"}`;
-    });
-
-    document.getElementById("wav-input").addEventListener("change", async (e) => {
-      const file = e.target.files?.item(0);
-      if (!file) return;
-      await initAudio();
-      const arr = await file.arrayBuffer();
-      await loadWavArrayBuffer(arr, file.name);
-      piperAutoLoaded = true;
-    });
-
-    document.getElementById("btn-fs").addEventListener("click", () => {
-if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
-else document.exitFullscreen?.();
+btnF.textContent = [F] ≤ 780 Hz Sensory Ceiling: ${ceilingOn ? "ON" : "OFF"};
+});
+document.getElementById("wav-input").addEventListener("change", async (e) => {
+const file = e.target.files?.item(0);
+if (!file) return;
+initAudioSync();
+if (ctx.state === "suspended") ctx.resume();
+const arr = await file.arrayBuffer();
+await loadWavArrayBuffer(arr, file.name);
+});
+const btnFs = document.getElementById("btn-fs");
+btnFs.addEventListener("click", async () => {
+const el = document.documentElement;
+const isNativeFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+const isFallbackFs = document.body.classList.contains("is-fullscreen");
+if (!isNativeFs && !isFallbackFs) {
+try {
+if (el.requestFullscreen) await el.requestFullscreen();
+else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+else document.body.classList.add("is-fullscreen");
+} catch () {
+document.body.classList.add("is-fullscreen");
+}
+btnFs.setAttribute("aria-pressed", "true");
+} else {
+try {
+if (document.exitFullscreen && document.fullscreenElement) await document.exitFullscreen();
+else if (document.webkitExitFullscreen && document.webkitFullscreenElement) await document.webkitExitFullscreen();
+} catch () {}
+document.body.classList.remove("is-fullscreen");
+btnFs.setAttribute("aria-pressed", "false");
+}
 });
 window.addEventListener("keydown", (e) => {
 const k = e.key.toLowerCase();
-if (k === " ") { e.preventDefault(); (); }
+if (k === " ") { e.preventDefault(); btnPlay.click(); }
 if (k === "r") document.getElementById("btn-restart").click();
-if (k === "f") ();
-if (e.key === "Enter" && document.activeElement === document.body) document.getElementById("btn-fs").click();
+if (k === "f") btnF.click();
+if (e.key === "Enter" && document.activeElement === document.body) btnFs.click();
 });
 
 
