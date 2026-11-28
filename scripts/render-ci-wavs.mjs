@@ -67,8 +67,8 @@ function renderSession(includeVocal = false) {
   const out = new Int32Array(totalSamples);
 
   const piano = new FeltPianoVoice(SAMPLE_RATE);
-  const cello = new BowedStringVoice(180, SAMPLE_RATE);
-  const viola = new BowedStringVoice(420, SAMPLE_RATE);
+  const cello = new BowedStringVoice(true, SAMPLE_RATE);
+  const viola = new BowedStringVoice(false, SAMPLE_RATE);
   const hall = new ChamberHallBus(SAMPLE_RATE);
 
   let vocalBuf = null;

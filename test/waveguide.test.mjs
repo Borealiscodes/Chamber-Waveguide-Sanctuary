@@ -8,7 +8,7 @@ import { synthesizeDryFormantCarrier, renderPsolaChamberVocal } from "../src/pso
 test("Q16.16 chamber trio and hall bus produce bit-exact SHA-256 parity", () => {
   function runOnce() {
     const piano = new FeltPianoVoice(SAMPLE_RATE);
-    const cello = new BowedStringVoice(180, SAMPLE_RATE);
+    const cello = new BowedStringVoice(true, SAMPLE_RATE);
     const hall = new ChamberHallBus(SAMPLE_RATE);
     piano.pluck(146.83, 0.7);
     cello.bow(110.0, 0.5);
