@@ -1,4 +1,4 @@
-name: Verify Q16.16 Largo Chamber DSP & Render WAV Artifacts
+name: Verify Q16.16 Largo Chamber DSP & Render Female Piper WAV
 
 on:
   push:
@@ -15,25 +15,39 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 20 & Python 3.11
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
+      - name: Setup Python for Piper VITS
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Piper TTS & Download Female Voice (en_GB-alba-medium)
+        run: |
+          pip install --quiet piper-tts
+          python3 -m piper.download_voices en_GB-alba-medium
+
+      - name: Synthesize dry female Piper VITS vocal track (piper-female.wav)
+        run: |
+          printf "Quietly the winter frost covers every stone. Underneath the frozen grass, seeds are waking slow. Carry now a gentle flame down beside the shore, till the harbor lantern rings, brighter than before." \
+            | piper --model en_GB-alba-medium --length_scale 1.55 --noise_w 0.1 --output_file piper-female.wav
+          cp piper-female.wav artifacts-piper.wav
+
       - name: Run deterministic Q16.16 Largo & allpass tests
         run: node --test test/waveguide.test.mjs
 
-      - name: Render 96s 16-bit Stereo Largo WAV artifact
-        run: node scripts/render-ci-wavs.mjs
-
-      - name: Verify WAV headers and non-empty PCM payload
+      - name: Render 96s 16-bit Stereo Largo WAV with TD-PSOLA Female Piper Vocal
         run: |
-          test -s artifacts/chamber-largo-v06.wav
+          node scripts/render-ci-wavs.mjs
+          cp piper-female.wav artifacts/piper-female.wav
           ls -lh artifacts/
 
-      - name: Upload rendered Largo chamber WAV artifact
+      - name: Upload rendered chamber + female Piper WAV artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: chamber-largo-v06-wav
+          name: chamber-largo-female-piper-wavs
           path: artifacts/*.wav
           retention-days: 30

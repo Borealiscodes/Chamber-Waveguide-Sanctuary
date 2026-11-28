@@ -2,8 +2,35 @@ import fs from "node:fs";
 import path from "node:path";
 import { Q16, DEFAULT_SAMPLE_RATE, StereoChamberHallBus } from "../src/q16-dsp.js";
 import { PolyFeltPianoPool, BowedStringVoice } from "../src/chamber-trio.js";
-import { synthesizeSteppedFluteAria, CHAMBER_ARIA_NOTES } from "../src/psola-vocal.js";
+import { synthesizeSteppedFluteAria, lockExternalWavToScore, CHAMBER_ARIA_NOTES } from "../src/psola-vocal.js";
 import { buildProgressiveChamberEvents, TOTAL_DURATION_SEC } from "../src/chamber-score.js";
+
+function decodeMonoWav16(filePath, targetSr = DEFAULT_SAMPLE_RATE) {
+  const buf = fs.readFileSync(filePath);
+  const inSr = buf.readUInt32LE(24);
+  const bits = buf.readUInt16LE(34);
+  const channels = buf.readUInt16LE(22);
+  let offset = 12;
+  while (offset < buf.length - 8) {
+    const id = buf.toString("ascii", offset, offset + 4);
+    const size = buf.readUInt32LE(offset + 4);
+    if (id === "data") {
+      offset += 8;
+      const bytesPerFrame = (bits / 8) * channels;
+      const numInFrames = (size / bytesPerFrame) | 0;
+      const numOutFrames = ((numInFrames * targetSr) / inSr) | 0;
+      const out = new Int32Array(numOutFrames);
+      for (let i = 0; i < numOutFrames; i++) {
+        const srcIdx = Math.min(numInFrames - 1, ((i * inSr) / targetSr) | 0);
+        const s16 = buf.readInt16LE(offset + srcIdx * bytesPerFrame);
+        out.set(Int32Array.of((s16 << 1) | 0), i);
+      }
+      return out;
+    }
+    offset += 8 + size;
+  }
+  throw new Error("No PCM data chunk found in WAV");
+}
 
 function encodeStereoWav16(leftQ16, rightQ16, sampleRate = DEFAULT_SAMPLE_RATE) {
   const numFrames = leftQ16.length;
@@ -43,7 +70,16 @@ export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC, sampleRa
   const viola = new BowedStringVoice(false, sampleRate);
   const hall = new StereoChamberHallBus(sampleRate);
   const events = buildProgressiveChamberEvents();
-  const soloVoice = synthesizeSteppedFluteAria(CHAMBER_ARIA_NOTES, durationSec, sampleRate);
+
+  let soloVoice;
+  if (fs.existsSync("piper-female.wav")) {
+    console.log("Ingesting piper-female.wav (F0=215 Hz) into TD-PSOLA pitch locker...");
+    const dryQ16 = decodeMonoWav16("piper-female.wav", sampleRate);
+    soloVoice = lockExternalWavToScore(dryQ16, 215, CHAMBER_ARIA_NOTES, durationSec, sampleRate);
+  } else {
+    console.log("No piper-female.wav found; rendering offline alto-flute fallback...");
+    soloVoice = synthesizeSteppedFluteAria(CHAMBER_ARIA_NOTES, durationSec, sampleRate);
+  }
 
   let evIdx = 0;
   for (let n = 0; n < totalFrames; n++) {
@@ -63,8 +99,8 @@ export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC, sampleRa
     const vSig = viola.tick();
     const sSig = n < soloVoice.length ? soloVoice.at(n) : 0;
 
-    const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.50)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(sSig, Q16.fromFloat(0.48))) | 0;
-    const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.56)) + Q16.mul(sSig, Q16.fromFloat(0.48))) | 0;
+    const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.50)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(sSig, Q16.fromFloat(0.55))) | 0;
+    const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.56)) + Q16.mul(sSig, Q16.fromFloat(0.55))) | 0;
 
     const stereo = hall.processStereo(dryL, dryR);
     outL.set(Int32Array.of(stereo.at(0)), n);
