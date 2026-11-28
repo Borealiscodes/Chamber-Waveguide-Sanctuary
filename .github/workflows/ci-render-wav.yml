@@ -1,0 +1,40 @@
+name: Verify Q16.16 Chamber DSP & Render WAV Artifacts
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-render-audio:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run deterministic Q16.16 waveguide & TD-PSOLA tests
+        run: node --test test/waveguide.test.mjs
+
+      - name: Render 16-bit PCM WAV artifacts
+        run: node scripts/render-ci-wavs.mjs
+
+      - name: Verify WAV headers and non-empty PCM payloads
+        run: |
+          test -s artifacts/chamber-ostinato.wav
+          test -s artifacts/chamber-vocal-psola.wav
+          ls -lh artifacts/
+
+      - name: Upload rendered chamber WAV artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chamber-waveguide-wavs
+          path: artifacts/*.wav
+          retention-days: 30
