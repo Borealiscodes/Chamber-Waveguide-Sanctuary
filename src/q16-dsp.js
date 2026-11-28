@@ -19,7 +19,7 @@ export class Q16DelayLine {
     this.idx = 0;
   }
   write(sampleQ16) {
-    this.buf[this.idx] = sampleQ16 | 0;
+    this.buf.set(Int32Array.of(sampleQ16 | 0), this.idx);
     this.idx = (this.idx + 1) % this.size;
   }
   readLinear(delayQ16) {
@@ -27,8 +27,8 @@ export class Q16DelayLine {
     const fracQ16 = delayQ16 & 0xffff;
     const i0 = (this.idx - intDelay + this.size * 4) % this.size;
     const i1 = (i0 - 1 + this.size) % this.size;
-    const s0 = this.buf[i0];
-    const s1 = this.buf[i1];
+    const s0 = this.buf.at(i0);
+    const s1 = this.buf.at(i1);
     return (s0 + Q16.mul(s1 - s0, fracQ16)) | 0;
   }
 }
@@ -45,42 +45,50 @@ export class Q16OnePole {
   }
 }
 
-export class Q16BiquadBandpass {
-  constructor(freqHz, qFactor = 5.0, gainFloat = 1.0, sampleRate = SAMPLE_RATE) {
-    const w0 = (2 * Math.PI * freqHz) / sampleRate;
-    const alpha = Math.sin(w0) / (2 * qFactor);
-    const a0 = 1 + alpha;
-    this.b0 = Q16.fromFloat((alpha * gainFloat) / a0);
-    this.b2 = Q16.fromFloat((-alpha * gainFloat) / a0);
-    this.a1 = Q16.fromFloat((-2 * Math.cos(w0)) / a0);
-    this.a2 = Q16.fromFloat((1 - alpha) / a0);
-    this.x1 = 0; this.x2 = 0; this.y1 = 0; this.y2 = 0;
+// Limit-Cycle-Free Chamberlin State-Variable Filter (Q24.8 internal integrators)
+export class ChamberlinSVF {
+  constructor(freqHz = 220, qFactor = 4.0, gainFloat = 1.0, sampleRate = SAMPLE_RATE) {
+    this.sr = sampleRate;
+    this.gainQ16 = Q16.fromFloat(gainFloat);
+    this.lp = 0;
+    this.bp = 0;
+    this.setParams(freqHz, qFactor);
   }
-  process(xQ16) {
-    const y = (
-      Q16.mul(this.b0, xQ16) +
-      Q16.mul(this.b2, this.x2) -
-      Q16.mul(this.a1, this.y1) -
-      Q16.mul(this.a2, this.y2)
-    ) | 0;
-    this.x2 = this.x1; this.x1 = xQ16;
-    this.y2 = this.y1; this.y1 = y;
-    return y;
+  setParams(freqHz, qFactor = 4.0) {
+    const clampedF = Math.min(freqHz, this.sr * 0.22);
+    const f = 2.0 * Math.sin((Math.PI * clampedF) / this.sr);
+    this.fQ24 = (f * 16777216) | 0;
+    this.qQ24 = ((1.0 / Math.max(0.6, qFactor)) * 16777216) | 0;
+  }
+  processBandpass(xQ16) {
+    const x24 = xQ16 << 8;
+    const qBp = Number((BigInt(this.qQ24) * BigInt(this.bp)) >> 24n) | 0;
+    const hp = (x24 - this.lp - qBp) | 0;
+    this.bp = (this.bp + (Number((BigInt(this.fQ24) * BigInt(hp)) >> 24n) | 0)) | 0;
+    this.lp = (this.lp + (Number((BigInt(this.fQ24) * BigInt(this.bp)) >> 24n) | 0)) | 0;
+    return Q16.mul(this.bp >> 8, this.gainQ16);
   }
 }
 
-export class ChamberHallBus {
+// 2-Channel Stereo Hadamard FDN Wooden Concert Hall
+export class StereoChamberHallBus {
   constructor(sampleRate = SAMPLE_RATE) {
-    const tapLens = new Int32Array([1327, 1789, 2267, 2857]);
+    const tapLens = Int32Array.of(1327, 1789, 2281, 2861);
     this.lines = Array.from(tapLens, (len) => new Q16DelayLine(len + 8));
     this.lensQ16 = Array.from(tapLens, (len) => len << 16);
-    this.damps = [new Q16OnePole(0.72), new Q16OnePole(0.75), new Q16OnePole(0.78), new Q16OnePole(0.80)];
-    this.fbGain = Q16.fromFloat(0.41);
-    this.sanctuaryLP = new Q16OnePole(0.89);
+    this.damps = Array.of(
+      new Q16OnePole(0.76),
+      new Q16OnePole(0.79),
+      new Q16OnePole(0.82),
+      new Q16OnePole(0.84)
+    );
+    this.fbGain = Q16.fromFloat(0.35);
+    this.sanctuaryL = new Q16OnePole(0.89);
+    this.sanctuaryR = new Q16OnePole(0.89);
     this.sanctuaryCeilingEnabled = false;
   }
 
-  process(dryQ16) {
+  processStereo(dryLQ16, dryRQ16) {
     const d0 = this.damps.at(0).process(this.lines.at(0).readLinear(this.lensQ16.at(0)));
     const d1 = this.damps.at(1).process(this.lines.at(1).readLinear(this.lensQ16.at(1)));
     const d2 = this.damps.at(2).process(this.lines.at(2).readLinear(this.lensQ16.at(2)));
@@ -91,15 +99,26 @@ export class ChamberHallBus {
     const h2 = ((d0 + d1 - d2 - d3) >> 1) | 0;
     const h3 = ((d0 - d1 - d2 + d3) >> 1) | 0;
 
-    const inj = Q16.mul(dryQ16, Q16.fromFloat(0.35));
-    this.lines.at(0).write((inj + Q16.mul(h0, this.fbGain)) | 0);
-    this.lines.at(1).write((inj + Q16.mul(h1, this.fbGain)) | 0);
-    this.lines.at(2).write((inj + Q16.mul(h2, this.fbGain)) | 0);
-    this.lines.at(3).write((inj + Q16.mul(h3, this.fbGain)) | 0);
+    const injL = Q16.mul(dryLQ16, Q16.fromFloat(0.32));
+    const injR = Q16.mul(dryRQ16, Q16.fromFloat(0.32));
+    this.lines.at(0).write((injL + Q16.mul(h0, this.fbGain)) | 0);
+    this.lines.at(1).write((injR + Q16.mul(h1, this.fbGain)) | 0);
+    this.lines.at(2).write((injL + Q16.mul(h2, this.fbGain)) | 0);
+    this.lines.at(3).write((injR + Q16.mul(h3, this.fbGain)) | 0);
 
-    const wet = ((d0 + d1 + d2 + d3) >> 2) | 0;
-    let out = (Q16.mul(dryQ16, Q16.fromFloat(0.75)) + Q16.mul(wet, Q16.fromFloat(0.55))) | 0;
-    if (this.sanctuaryCeilingEnabled) out = this.sanctuaryLP.process(out);
-    return Q16.clamp(out, -Q16.ONE, Q16.ONE);
+    const wetL = ((h0 + h2) >> 2) | 0;
+    const wetR = ((h1 + h3) >> 2) | 0;
+
+    let outL = (Q16.mul(dryLQ16, Q16.fromFloat(0.78)) + Q16.mul(wetL, Q16.fromFloat(0.52))) | 0;
+    let outR = (Q16.mul(dryRQ16, Q16.fromFloat(0.78)) + Q16.mul(wetR, Q16.fromFloat(0.52))) | 0;
+
+    if (this.sanctuaryCeilingEnabled) {
+      outL = this.sanctuaryL.process(outL);
+      outR = this.sanctuaryR.process(outR);
+    }
+    return Int32Array.of(
+      Q16.clamp(outL, -Q16.ONE, Q16.ONE),
+      Q16.clamp(outR, -Q16.ONE, Q16.ONE)
+    );
   }
 }
