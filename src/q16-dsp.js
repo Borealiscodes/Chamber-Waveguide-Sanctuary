@@ -86,7 +86,7 @@ export class ChamberlinSVF {
 }
 
 // Rational Q16.16 Soft-Knee Limiter: y = x / (1 + alpha * |x|)
-export function softLimitQ16(xQ16, alphaQ16 = 22938) {
+export function softLimitQ16(xQ16, alphaQ16 = 65536) {
   const absX = xQ16 < 0 ? -xQ16 : xQ16;
   const denom = (Q16.ONE + Q16.mul(alphaQ16, absX)) | 0;
   return Q16.div(xQ16, denom);
