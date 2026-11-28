@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chamber-Waveguide-Sanctuary v0.6.1 — Largo Allpass Chamber</title>
+  <title>Chamber-Waveguide-Sanctuary v0.6.2 — Auto-WAV & Native Buffer Largo</title>
   <style>
     :root { --bg: #0b0e14; --card: #131822; --border: #2a3548; --text: #eef2f8; --muted: #9aa7bd; --gold: #eab354; --teal: #5ec2b7; }
     * { box-sizing: border-box; }
@@ -15,8 +15,8 @@
     .sub { color: var(--muted); font-size: 0.92rem; }
     .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1rem; }
     .lyric { font-style: italic; color: var(--gold); font-size: 1.05rem; min-height: 1.5em; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem; }
-    button, label.file-btn { min-height: 54px; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 1rem; font-size: 0.95rem; cursor: pointer; display: flex; align-items: center; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem; }
+    button, label.file-btn { min-height: 52px; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem 0.95rem; font-size: 0.94rem; cursor: pointer; display: flex; align-items: center; }
     button:hover, label.file-btn:hover { border-color: var(--gold); }
     button[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); background: #172330; }
   </style>
@@ -24,12 +24,12 @@
 <body>
   <main>
     <header>
-      <h1>🎻🎹 Chamber-Waveguide-Sanctuary (v0.6.1)</h1>
-      <div class="sub">60 BPM Largo Sanctuary • Series Allpass Hall • Graceful Offline Flute / Auto-Piper VITS</div>
+      <h1>🎻🎹 Chamber-Waveguide-Sanctuary (v0.6.2)</h1>
+      <div class="sub">Auto-WAV Discovery • Native Hardware AudioBuffer • 60 BPM Largo Sanctuary</div>
     </header>
 
     <div id="narrator" class="panel" aria-live="polite">
-      Chamber ready (offline alto-flute fallback active). Tap <strong>Begin 60 BPM Largo Performance</strong>.
+      Checking for colocated WAVs (with graceful offline Q16.16 fallback)...
     </div>
 
     <div class="panel">
@@ -39,11 +39,14 @@
     </div>
 
     <div class="grid">
-      <button id="btn-play" type="button" aria-pressed="false">▶ Begin 60 BPM Largo Performance</button>
-      <button id="btn-restart" type="button">[R] Restart from Act I (Felt Piano)</button>
-      <button id="btn-f" type="button" aria-pressed="false">[F] ≤ 780 Hz Sensory Ceiling: OFF</button>
-      <label class="file-btn">📂 Optional: Load Piper .wav<input id="wav-input" type="file" accept=".wav,audio/wav" hidden /></label>
-      <button id="btn-fs" type="button" aria-pressed="false">[Enter] Toggle Full Screen</button>
+      <button id="btn-play" type="button" aria-pressed="false">▶ Play 60 BPM Largo</button>
+      <button id="btn-act1" type="button">Act I (0s): Felt Piano</button>
+      <button id="btn-act2" type="button">Act II (16s): + Cello</button>
+      <button id="btn-act3" type="button">Act III (32s): + Viola</button>
+      <button id="btn-act4" type="button">Act IV (48s): + Vocal / Flute</button>
+      <button id="btn-f" type="button" aria-pressed="false">[F] ≤ 780 Hz Ceiling: OFF</button>
+      <label class="file-btn">📂 Load Custom Piper .wav<input id="wav-input" type="file" accept=".wav,audio/wav" hidden /></label>
+      <button id="btn-fs" type="button" aria-pressed="false">[Enter] Full Screen</button>
     </div>
   </main>
 
@@ -57,146 +60,175 @@
     const actLabel = document.getElementById("act-label");
     const lyricLine = document.getElementById("lyric-line");
 
-    let ctx = null, sr = 48000, playing = false, frameCursor = 0, evIdx = 0, totalFrames = 0;
-    let piano = null, cello = null, viola = null, hall = null, soloBuf = null;
-    let ceilingOn = false, piperAutoLoaded = false;
-    const events = buildProgressiveChamberEvents();
+    let ctx = null, audioBuf = null, sourceNode = null, lpFilter = null;
+    let playing = false, startTime = 0, pauseOffset = 0, ceilingOn = false;
+    let modeLabel = "Built-in Offline Q16.16 Synthesis (Stepped Alto-Flute Fallback)";
 
-    function resetPerformance() {
-      frameCursor = 0;
-      evIdx = 0;
-      if (cello) cello.release();
-      if (viola) viola.release();
+    function ensureContext() {
+      if (!ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        ctx = new AudioCtx();
+        lpFilter = ctx.createBiquadFilter();
+        lpFilter.type = "lowpass";
+        lpFilter.frequency.value = 20000;
+        lpFilter.connect(ctx.destination);
+      }
+      if (ctx.state === "suspended") ctx.resume();
     }
 
-    async function loadWavArrayBuffer(arr, labelName) {
-      const decoded = await ctx.decodeAudioData(arr);
-      const ch0 = decoded.getChannelData(0);
-      const q16In = new Int32Array(ch0.length);
-      for (let i = 0; i < ch0.length; i++) q16In.set(Int32Array.of(Q16.fromFloat(ch0.at(i))), i);
-      soloBuf = lockExternalWavToScore(q16In, 215, CHAMBER_ARIA_NOTES, TOTAL_DURATION_SEC, sr);
-      piperAutoLoaded = true;
-      narrator.textContent = `Piper VITS vocal loaded (${labelName}) for Act IV.`;
+    // Pre-renders the 96s Q16.16 stereo arrangement into a hardware AudioBuffer (zero mobile dropouts)
+    function renderOfflineQ16ToAudioBuffer(sr, customPiperQ16 = null) {
+      const totalFrames = (TOTAL_DURATION_SEC * sr) | 0;
+      const buf = ctx.createBuffer(2, totalFrames, sr);
+      const chL = buf.getChannelData(0);
+      const chR = buf.getChannelData(1);
+
+      const piano = new PolyFeltPianoPool(6, sr);
+      const cello = new BowedStringVoice(true, sr);
+      const viola = new BowedStringVoice(false, sr);
+      const hall = new StereoChamberHallBus(sr);
+      const events = buildProgressiveChamberEvents();
+      const soloBuf = customPiperQ16
+        ? lockExternalWavToScore(customPiperQ16, 215, CHAMBER_ARIA_NOTES, TOTAL_DURATION_SEC, sr)
+        : synthesizeSteppedFluteAria(CHAMBER_ARIA_NOTES, TOTAL_DURATION_SEC, sr);
+
+      let evIdx = 0;
+      for (let n = 0; n < totalFrames; n++) {
+        const t = n / sr;
+        while (evIdx < events.length && t >= events.at(evIdx).sec) {
+          const ev = events.at(evIdx++);
+          if (ev.voice === "piano") piano.pluck(ev.hz, ev.vel);
+          if (ev.voice === "cello" && ev.mode === "pluck") cello.pluck(ev.hz, ev.vel);
+          if (ev.voice === "cello" && ev.mode === "bow") cello.bow(ev.hz, ev.vel);
+          if (ev.voice === "cello" && ev.mode === "release") cello.release();
+          if (ev.voice === "viola" && ev.mode === "bow") viola.bow(ev.hz, ev.vel);
+          if (ev.voice === "viola" && ev.mode === "release") viola.release();
+        }
+        const pSig = piano.tick(), cSig = cello.tick(), vSig = viola.tick();
+        const sSig = n < soloBuf.length ? soloBuf.at(n) : 0;
+
+        const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.50)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(sSig, Q16.fromFloat(0.54))) | 0;
+        const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.56)) + Q16.mul(sSig, Q16.fromFloat(0.54))) | 0;
+
+        const lr = hall.processStereo(dryL, dryR);
+        chL[n] = Q16.toFloat(lr.at(0));
+        chR[n] = Q16.toFloat(lr.at(1));
+      }
+      return buf;
     }
 
-    function probeLocalPiperInBackground() {
-      fetch("./piper-female.wav")
-        .then((r) => (r.ok ? r : fetch("./piper-voice.wav")))
-        .then((r) => (r && r.ok ? r.arrayBuffer() : null))
-        .then((arr) => { if (arr) loadWavArrayBuffer(arr, "colocated Piper WAV"); })
-        .catch(() => {});
-    }
+    async function prepareBuffer() {
+      ensureContext();
+      if (audioBuf) return;
+      const sr = ctx.sampleRate || 48000;
 
-    function initAudioSync() {
-      if (ctx) return;
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      ctx = new AudioCtx();
-      sr = ctx.sampleRate || 48000;
-      totalFrames = (TOTAL_DURATION_SEC * sr) | 0;
-
-      piano = new PolyFeltPianoPool(6, sr);
-      cello = new BowedStringVoice(true, sr);
-      viola = new BowedStringVoice(false, sr);
-      hall = new StereoChamberHallBus(sr);
-      hall.sanctuaryCeilingEnabled = ceilingOn;
-      // Graceful immediate offline fallback (stepped breath-flute overtones)
-      soloBuf = synthesizeSteppedFluteAria(CHAMBER_ARIA_NOTES, TOTAL_DURATION_SEC, sr);
-
-      // Use 1 input channel so Android Chromium always fires onaudioprocess
-      const node = ctx.createScriptProcessor(2048, 1, 2);
-      node.onaudioprocess = (e) => {
-        const outL = e.outputBuffer.getChannelData(0);
-        const outR = e.outputBuffer.getChannelData(1);
-        for (let i = 0; i < outL.length; i++) {
-          if (!playing || frameCursor >= totalFrames) {
-            outL.set(Float32Array.of(0), i);
-            outR.set(Float32Array.of(0), i);
-            continue;
+      // 1. Auto-discover colocated full rendered WAV first
+      for (const candidate of ["./chamber-largo-v06.wav", "./artifacts/chamber-largo-v06.wav"]) {
+        try {
+          const res = await fetch(candidate);
+          if (res.ok) {
+            audioBuf = await ctx.decodeAudioData(await res.arrayBuffer());
+            modeLabel = `Auto-loaded pre-rendered WAV (${candidate})`;
+            narrator.textContent = `${modeLabel}. Ready.`;
+            return;
           }
-          const t = frameCursor / sr;
-          while (evIdx < events.length && t >= events.at(evIdx).sec) {
-            const ev = events.at(evIdx++);
-            if (ev.voice === "piano") piano.pluck(ev.hz, ev.vel);
-            if (ev.voice === "cello" && ev.mode === "pluck") cello.pluck(ev.hz, ev.vel);
-            if (ev.voice === "cello" && ev.mode === "bow") cello.bow(ev.hz, ev.vel);
-            if (ev.voice === "cello" && ev.mode === "release") cello.release();
-            if (ev.voice === "viola" && ev.mode === "bow") viola.bow(ev.hz, ev.vel);
-            if (ev.voice === "viola" && ev.mode === "release") viola.release();
+        } catch (_) {}
+      }
+
+      // 2. Auto-discover colocated Piper VITS vocal WAV and pitch-lock onto Q16.16 chamber trio
+      for (const vocalFile of ["./piper-female.wav", "./artifacts/piper-female.wav", "./piper-voice.wav"]) {
+        try {
+          const res = await fetch(vocalFile);
+          if (res.ok) {
+            const decoded = await ctx.decodeAudioData(await res.arrayBuffer());
+            const ch0 = decoded.getChannelData(0);
+            const q16In = new Int32Array(ch0.length);
+            for (let i = 0; i < ch0.length; i++) q16In[i] = Q16.fromFloat(ch0[i]);
+            audioBuf = renderOfflineQ16ToAudioBuffer(sr, q16In);
+            modeLabel = `Auto-loaded Piper vocal (${vocalFile}) + Q16.16 Chamber Trio`;
+            narrator.textContent = `${modeLabel}. Ready.`;
+            return;
           }
+        } catch (_) {}
+      }
 
-          const pSig = piano.tick(), cSig = cello.tick(), vSig = viola.tick();
-          const sSig = frameCursor < soloBuf.length ? soloBuf.at(frameCursor) : 0;
+      // 3. Graceful offline fallback: render Q16.16 trio + stepped alto-flute overtone aria
+      narrator.textContent = "Rendering offline Q16.16 Largo buffer (graceful fallback)...";
+      await new Promise((r) => setTimeout(r, 20));
+      audioBuf = renderOfflineQ16ToAudioBuffer(sr, null);
+      narrator.textContent = `${modeLabel}. Ready.`;
+    }
 
-          const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.50)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(sSig, Q16.fromFloat(0.52))) | 0;
-          const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.56)) + Q16.mul(sSig, Q16.fromFloat(0.52))) | 0;
+    function stopPlayback() {
+      if (sourceNode) {
+        try { sourceNode.stop(); sourceNode.disconnect(); } catch (_) {}
+        sourceNode = null;
+      }
+      playing = false;
+    }
 
-          const lr = hall.processStereo(dryL, dryR);
-          outL.set(Float32Array.of(Q16.toFloat(lr.at(0))), i);
-          outR.set(Float32Array.of(Q16.toFloat(lr.at(1))), i);
-          frameCursor++;
+    async function startAtOffset(offsetSec) {
+      await prepareBuffer();
+      stopPlayback();
+      pauseOffset = Math.max(0, Math.min(audioBuf.duration - 0.1, offsetSec));
+      sourceNode = ctx.createBufferSource();
+      sourceNode.buffer = audioBuf;
+      sourceNode.connect(lpFilter);
+      sourceNode.start(0, pauseOffset);
+      startTime = ctx.currentTime - pauseOffset;
+      playing = true;
+      btnPlay.setAttribute("aria-pressed", "true");
+      btnPlay.textContent = "⏸ Pause Largo";
+      sourceNode.onended = () => {
+        if (playing && (ctx.currentTime - startTime) >= audioBuf.duration - 0.1) {
+          playing = false;
+          pauseOffset = 0;
+          btnPlay.setAttribute("aria-pressed", "false");
+          btnPlay.textContent = "▶ Replay Largo";
         }
       };
-      node.connect(ctx.destination);
-      probeLocalPiperInBackground();
     }
-
-    let lastAct = "";
-    function uiLoop() {
-      if (ctx && playing) {
-        const t = frameCursor / sr;
-        let act = "", msg = "";
-        if (t < 16.0) { act = "Act I (0–16s): Largo Felt Piano Prelude"; msg = "Act 1: Unhurried 60 BPM felt piano arpeggios with breathing rests."; }
-        else if (t < 32.0) { act = "Act II (16–32s): Cello Ground Entry"; msg = "Act 2: Cello enters pizzicato, deepening into warm bowed arco sustain."; }
-        else if (t < 48.0) { act = "Act III (32–48s): Imitative Viola Canon"; msg = "Act 3: Viola weaves a calm counter-melody above the cello."; }
-        else {
-          act = piperAutoLoaded ? "Act IV (48–96s): Full Trio & Piper VITS Aria" : "Act IV (48–96s): Full Trio & Alto-Flute Fallback";
-          msg = piperAutoLoaded ? "Act 4: Full chamber trio with Piper VITS vocal." : "Act 4: Full chamber trio with built-in stepped breath-flute overtone aria.";
-        }
-
-        if (act !== lastAct) {
-          lastAct = act;
-          actLabel.textContent = act;
-          if (!piperAutoLoaded || t < 48.0) narrator.textContent = msg;
-        }
-        const activeNote = CHAMBER_ARIA_NOTES.find((nt) => t >= nt.startSec && t < nt.endSec);
-        if (activeNote) lyricLine.textContent = `"${activeNote.caption}"`;
-      }
-      requestAnimationFrame(uiLoop);
-    }
-    requestAnimationFrame(uiLoop);
 
     const btnPlay = document.getElementById("btn-play");
-    btnPlay.addEventListener("click", () => {
-      initAudioSync();
-      // Resume synchronously inside click handler so mobile browsers never block audio
-      if (ctx.state === "suspended") ctx.resume();
-      if (frameCursor >= totalFrames) resetPerformance();
-      playing = !playing;
-      btnPlay.setAttribute("aria-pressed", String(playing));
-      btnPlay.textContent = playing ? "⏸ Pause Largo Performance" : "▶ Resume Largo Performance";
-      if (playing && frameCursor === 0) narrator.textContent = "Act 1: Unhurried 60 BPM felt piano arpeggios playing.";
+    btnPlay.addEventListener("click", async () => {
+      ensureContext();
+      if (!playing) {
+        await startAtOffset(pauseOffset);
+      } else {
+        pauseOffset = ctx.currentTime - startTime;
+        stopPlayback();
+        btnPlay.setAttribute("aria-pressed", "false");
+        btnPlay.textContent = "▶ Resume Largo";
+      }
     });
 
-    document.getElementById("btn-restart").addEventListener("click", () => {
-      resetPerformance();
-      lastAct = "";
-      if (!playing) btnPlay.click();
-    });
+    document.getElementById("btn-act1").addEventListener("click", () => { ensureContext(); startAtOffset(0); });
 
-    const btnF = document.getElementById("btn-f");
-    btnF.addEventListener("click", () => {
-      ceilingOn = !ceilingOn;
-      if (hall) hall.sanctuaryCeilingEnabled = ceilingOn;
-      btnF.setAttribute("aria-pressed", String(ceilingOn));
-btnF.textContent = [F] ≤ 780 Hz Sensory Ceiling: ${ceilingOn ? "ON" : "OFF"};
+document.getElementById("btn-act2").addEventListener("click", () => { ensureContext(); startAtOffset(16); });
+document.getElementById("btn-act3").addEventListener("click", () => { ensureContext(); startAtOffset(32); });
+document.getElementById("btn-act4").addEventListener("click", () => { ensureContext(); startAtOffset(48); });
+const btnF = document.getElementById("btn-f");
+btnF.addEventListener("click", () => {
+ensureContext();
+ceilingOn = !ceilingOn;
+lpFilter.frequency.value = ceilingOn ? 780 : 20000;
+btnF.setAttribute("aria-pressed", String(ceilingOn));
+btnF.textContent = [F] ≤ 780 Hz Ceiling: ${ceilingOn ? "ON" : "OFF"};
 });
 document.getElementById("wav-input").addEventListener("change", async (e) => {
 const file = e.target.files?.item(0);
 if (!file) return;
-initAudioSync();
-if (ctx.state === "suspended") ctx.resume();
-const arr = await file.arrayBuffer();
-await loadWavArrayBuffer(arr, file.name);
+ensureContext();
+stopPlayback();
+narrator.textContent = Pitch-locking ${file.name} onto Act IV...;
+await new Promise((r) => setTimeout(r, 20));
+const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
+const ch0 = decoded.getChannelData(0);
+const q16In = new Int32Array(ch0.length);
+for (let i = 0; i < ch0.length; i++) q16In[i] = Q16.fromFloat(ch0[i]);
+audioBuf = renderOfflineQ16ToAudioBuffer(ctx.sampleRate || 48000, q16In);
+modeLabel = Loaded custom Piper WAV (${file.name});
+await startAtOffset(48);
 });
 const btnFs = document.getElementById("btn-fs");
 btnFs.addEventListener("click", async () => {
@@ -208,9 +240,7 @@ try {
 if (el.requestFullscreen) await el.requestFullscreen();
 else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
 else document.body.classList.add("is-fullscreen");
-} catch () {
-document.body.classList.add("is-fullscreen");
-}
+} catch () { document.body.classList.add("is-fullscreen"); }
 btnFs.setAttribute("aria-pressed", "true");
 } else {
 try {
@@ -221,12 +251,24 @@ document.body.classList.remove("is-fullscreen");
 btnFs.setAttribute("aria-pressed", "false");
 }
 });
+function uiLoop() {
+if (ctx && playing && audioBuf) {
+const t = ctx.currentTime - startTime;
+if (t < 16) actLabel.textContent = Act I (${t.toFixed(0)}s / 96s): Largo Felt Piano Prelude;
+else if (t < 32) actLabel.textContent = Act II (${t.toFixed(0)}s / 96s): Cello Ground Entry;
+else if (t < 48) actLabel.textContent = Act III (${t.toFixed(0)}s / 96s): Imitative Viola Canon;
+else actLabel.textContent = Act IV (${t.toFixed(0)}s / 96s): Full Trio + Vocal / Flute Aria;
+const activeNote = CHAMBER_ARIA_NOTES.find((nt) => t >= nt.startSec && t < nt.endSec);
+if (activeNote) lyricLine.textContent = "${activeNote.caption}";
+}
+requestAnimationFrame(uiLoop);
+}
+requestAnimationFrame(uiLoop);
 window.addEventListener("keydown", (e) => {
 const k = e.key.toLowerCase();
-if (k === " ") { e.preventDefault(); btnPlay.click(); }
-if (k === "r") document.getElementById("btn-restart").click();
-if (k === "f") btnF.click();
-if (e.key === "Enter" && document.activeElement === document.body) btnFs.click();
+if (k === " ") { e.preventDefault(); (); }
+if (k === "f") ();
+if (e.key === "Enter" && document.activeElement === document.body) ();
 });
 
 
