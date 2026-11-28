@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Q16, DEFAULT_SAMPLE_RATE, StereoChamberHallBus } from "../src/q16-dsp.js";
 import { PolyFeltPianoPool, BowedStringVoice } from "../src/chamber-trio.js";
-import { synthesizeVocaliseBuffer, VOCALISE_PHRASES } from "../src/psola-vocal.js";
+import { synthesizeSteppedFluteAria, CHAMBER_ARIA_NOTES } from "../src/psola-vocal.js";
 import { buildProgressiveChamberEvents, TOTAL_DURATION_SEC } from "../src/chamber-score.js";
 
 function encodeStereoWav16(leftQ16, rightQ16, sampleRate = DEFAULT_SAMPLE_RATE) {
@@ -43,7 +43,7 @@ export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC, sampleRa
   const viola = new BowedStringVoice(false, sampleRate);
   const hall = new StereoChamberHallBus(sampleRate);
   const events = buildProgressiveChamberEvents();
-  const vocal = synthesizeVocaliseBuffer(VOCALISE_PHRASES, durationSec, sampleRate);
+  const soloVoice = synthesizeSteppedFluteAria(CHAMBER_ARIA_NOTES, durationSec, sampleRate);
 
   let evIdx = 0;
   for (let n = 0; n < totalFrames; n++) {
@@ -61,10 +61,10 @@ export function renderFullArrangement(durationSec = TOTAL_DURATION_SEC, sampleRa
     const pSig = piano.tick();
     const cSig = cello.tick();
     const vSig = viola.tick();
-    const vocSig = n < vocal.length ? vocal.at(n) : 0;
+    const sSig = n < soloVoice.length ? soloVoice.at(n) : 0;
 
-    const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.52)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(vocSig, Q16.fromFloat(0.50))) | 0;
-    const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.58)) + Q16.mul(vocSig, Q16.fromFloat(0.50))) | 0;
+    const dryL = (Q16.mul(pSig, Q16.fromFloat(0.55)) + Q16.mul(vSig, Q16.fromFloat(0.50)) + Q16.mul(cSig, Q16.fromFloat(0.35)) + Q16.mul(sSig, Q16.fromFloat(0.48))) | 0;
+    const dryR = (Q16.mul(pSig, Q16.fromFloat(0.38)) + Q16.mul(vSig, Q16.fromFloat(0.38)) + Q16.mul(cSig, Q16.fromFloat(0.56)) + Q16.mul(sSig, Q16.fromFloat(0.48))) | 0;
 
     const stereo = hall.processStereo(dryL, dryR);
     outL.set(Int32Array.of(stereo.at(0)), n);
@@ -77,6 +77,6 @@ if (import.meta.url === `file://${process.argv.at(1)}`) {
   fs.mkdirSync("artifacts", { recursive: true });
   const { outL, outR } = renderFullArrangement(TOTAL_DURATION_SEC, DEFAULT_SAMPLE_RATE);
   const wav = encodeStereoWav16(outL, outR, DEFAULT_SAMPLE_RATE);
-  fs.writeFileSync(path.join("artifacts", "chamber-progressive-v05.wav"), wav);
-  console.log(`Rendered artifacts/chamber-progressive-v05.wav (${wav.length} bytes)`);
+  fs.writeFileSync(path.join("artifacts", "chamber-largo-v06.wav"), wav);
+  console.log(`Rendered artifacts/chamber-largo-v06.wav (${wav.length} bytes)`);
 }

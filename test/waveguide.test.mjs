@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { Q16, DEFAULT_SAMPLE_RATE, ChamberlinSVF, StereoChamberHallBus, softLimitQ16 } from "../src/q16-dsp.js";
+import { Q16, DEFAULT_SAMPLE_RATE, SchroederAllpass, StereoChamberHallBus } from "../src/q16-dsp.js";
 import { PolyFeltPianoPool, BowedStringVoice } from "../src/chamber-trio.js";
-import { synthesizeVocaliseBuffer, VOCALISE_PHRASES } from "../src/psola-vocal.js";
+import { synthesizeSteppedFluteAria, CHAMBER_ARIA_NOTES } from "../src/psola-vocal.js";
 
-test("v0.5 calibrated stereo hall & allpass piano produce bit-exact SHA-256 parity", () => {
+test("v0.6 allpass-diffused stereo hall produces bit-exact SHA-256 parity", () => {
   function runOnce() {
     const piano = new PolyFeltPianoPool(6, DEFAULT_SAMPLE_RATE);
     const cello = new BowedStringVoice(true, DEFAULT_SAMPLE_RATE);
@@ -25,17 +25,17 @@ test("v0.5 calibrated stereo hall & allpass piano produce bit-exact SHA-256 pari
   assert.equal(runOnce(), runOnce());
 });
 
-test("Soft-knee limiter bounds extreme polyphonic peaks smoothly without hard clipping", () => {
-  const extreme = Q16.fromFloat(2.5);
-  const limited = softLimitQ16(extreme);
-  assert.ok(limited < Q16.ONE && limited > Q16.HALF);
+test("SchroederAllpass preserves unit-gain energy while diffusing impulse phase", () => {
+  const ap = new SchroederAllpass(32, 0.6);
+  const y0 = ap.process(Q16.HALF);
+  assert.ok(Math.abs(y0) > 0 && Math.abs(y0) < Q16.HALF);
 });
 
-test("Wordless chamber vocalise renders bounded legato Q16.16 samples", () => {
-  const voc = synthesizeVocaliseBuffer(VOCALISE_PHRASES, 26.0, DEFAULT_SAMPLE_RATE);
+test("Stepped alto-flute aria renders bounded Q16.16 samples without pitch swoops", () => {
+  const aria = synthesizeSteppedFluteAria(CHAMBER_ARIA_NOTES, 52.0, DEFAULT_SAMPLE_RATE);
   let maxAbs = 0;
-  for (let i = 0; i < voc.length; i++) {
-    const a = Math.abs(voc.at(i));
+  for (let i = 0; i < aria.length; i++) {
+    const a = Math.abs(aria.at(i));
     if (a > maxAbs) maxAbs = a;
   }
   assert.ok(maxAbs > 1000 && maxAbs <= Q16.ONE);

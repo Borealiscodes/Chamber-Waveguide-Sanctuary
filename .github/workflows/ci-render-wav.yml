@@ -1,4 +1,4 @@
-name: Verify Q16.16 Chamber DSP & Render WAV Artifacts
+name: Verify Q16.16 Largo Chamber DSP & Render WAV Artifacts
 
 on:
   push:
@@ -20,21 +20,20 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Run deterministic Q16.16 waveguide & TD-PSOLA tests
+      - name: Run deterministic Q16.16 Largo & allpass tests
         run: node --test test/waveguide.test.mjs
 
-      - name: Render 16-bit PCM WAV artifacts
+      - name: Render 96s 16-bit Stereo Largo WAV artifact
         run: node scripts/render-ci-wavs.mjs
 
-      - name: Verify WAV headers and non-empty PCM payloads
+      - name: Verify WAV headers and non-empty PCM payload
         run: |
-          test -s artifacts/chamber-ostinato.wav
-          test -s artifacts/chamber-vocal-psola.wav
+          test -s artifacts/chamber-largo-v06.wav
           ls -lh artifacts/
 
-      - name: Upload rendered chamber WAV artifacts
+      - name: Upload rendered Largo chamber WAV artifact
         uses: actions/upload-artifact@v4
         with:
-          name: chamber-waveguide-wavs
+          name: chamber-largo-v06-wav
           path: artifacts/*.wav
           retention-days: 30
